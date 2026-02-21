@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useState } from "react"
-import { supabase } from "../../../lib/supabase"
+import { supabase } from "@/lib/supabase"
 import { useRouter } from "next/navigation"
 
 export default function RecruiterDashboard() {
@@ -11,14 +11,19 @@ export default function RecruiterDashboard() {
     useEffect(() => {
         const fetchInternships = async () => {
             const { data: userData } = await supabase.auth.getUser()
-            if (!userData.user) return
+            if (!userData.user) {
+                router.push("/login")
+                return
+            }
 
-            const { data } = await supabase
+            const { data, error } = await supabase
                 .from("internships")
                 .select("*")
                 .eq("recruiter_id", userData.user.id)
+                .order("created_at", { ascending: false })
 
             if (data) setInternships(data)
+            else if (error) console.error("Error fetching internships:", error.message)
         }
 
         fetchInternships()
@@ -27,6 +32,8 @@ export default function RecruiterDashboard() {
     return (
         <div className="p-10">
             <h1 className="text-2xl font-bold mb-6">Your Internships</h1>
+
+            {internships.length === 0 && <p>No internships posted yet.</p>}
 
             {internships.map((internship) => (
                 <div key={internship.id} className="border p-4 mb-4">

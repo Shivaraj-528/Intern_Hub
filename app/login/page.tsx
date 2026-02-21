@@ -37,33 +37,47 @@ export default function Login() {
             return
         }
 
+        // Fetch user from users table to get role
         const { data: userData, error: fetchError } = await supabase
             .from("users")
-            .select("role, profile_completed")
+            .select("role")
             .eq("id", user.id)
-            .single()
+            .limit(1)
+            .maybeSingle()
+
+        if (fetchError || !userData) {
+            alert(fetchError?.message || "User profile not found.")
+            setLoading(false)
+            return
+        }
+
+        const role = userData.role
+
+        // Assume profile completed logic based on fetching their specific profile
+        let profileCompleted = false
+        if (role === "student") {
+            const { data: sData } = await supabase.from("student_profiles").select("id").eq("id", user.id).limit(1).maybeSingle()
+            profileCompleted = !!sData
+        } else if (role === "recruiter") {
+            const { data: rData } = await supabase.from("recruiter_profiles").select("id").eq("id", user.id).limit(1).maybeSingle()
+            profileCompleted = !!rData
+        } else if (role === "admin") {
+            profileCompleted = true
+        }
 
         setLoading(false)
 
-        if (fetchError) {
-            alert(fetchError.message)
-            return
-        }
-
-        if (!userData) {
-            alert("User profile not found.")
-            return
-        }
-
-        if (!userData.profile_completed) {
+        if (!profileCompleted) {
             router.push("/complete-profile")
             return
         }
 
-        if (userData.role === "student") {
+        if (role === "student") {
             router.push("/student/dashboard")
-        } else if (userData.role === "recruiter") {
+        } else if (role === "recruiter") {
             router.push("/recruiter/dashboard")
+        } else if (role === "admin") {
+            router.push("/admin/dashboard")
         } else {
             alert("Unknown role. Please contact support.")
         }

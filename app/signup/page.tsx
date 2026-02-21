@@ -52,7 +52,6 @@ export default function Signup() {
                 name: name.trim(),
                 email: email.trim(),
                 role,
-                profile_completed: false,
             },
         ])
 

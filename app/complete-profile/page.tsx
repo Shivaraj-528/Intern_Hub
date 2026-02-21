@@ -10,22 +10,28 @@ export default function CompleteProfile() {
     const [role, setRole] = useState<string | null>(null)
     const [userId, setUserId] = useState<string | null>(null)
 
-    // Shared
+    // Student fields
+    const [fullName, setFullName] = useState("")
     const [bio, setBio] = useState("")
-
-    // Student-specific  → goes into student_profiles table
-    const [college, setCollege] = useState("")
+    const [university, setUniversity] = useState("")
     const [degree, setDegree] = useState("")
+    const [branch, setBranch] = useState("")
     const [graduationYear, setGraduationYear] = useState("")
     const [skills, setSkills] = useState("")
-    const [resumeUrl, setResumeUrl] = useState("")
+    const [linkedinUrl, setLinkedinUrl] = useState("")
+    const [githubUrl, setGithubUrl] = useState("")
 
-    // Recruiter-specific → goes into recruiter_profiles table
+    // Resume — file instead of URL
+    const [resumeFile, setResumeFile] = useState<File | null>(null)
+    const [resumeError, setResumeError] = useState<string | null>(null)
+    const [uploadedResumeUrl, setUploadedResumeUrl] = useState<string | null>(null)
+    const [uploadingResume, setUploadingResume] = useState(false)
+
+    // Recruiter fields
+    const [recruiterName, setRecruiterName] = useState("")
     const [companyName, setCompanyName] = useState("")
     const [companyWebsite, setCompanyWebsite] = useState("")
-    const [designation, setDesignation] = useState("")
-    const [location, setLocation] = useState("")
-    const [linkedinUrl, setLinkedinUrl] = useState("")
+    const [companyDescription, setCompanyDescription] = useState("")
 
     useEffect(() => {
         const fetchRole = async () => {
@@ -39,35 +45,100 @@ export default function CompleteProfile() {
 
             const { data: userData } = await supabase
                 .from("users")
-                .select("role")
+                .select("role, name")
                 .eq("id", authData.user.id)
-                .single()
+                .limit(1)
+                .maybeSingle()
 
-            if (userData) setRole(userData.role)
+            if (userData) {
+                setRole(userData.role)
+                if (userData.name) {
+                    setFullName(userData.name)
+                    setRecruiterName(userData.name)
+                }
+            }
         }
 
         fetchRole()
     }, [router])
 
-    const handleSubmit = async () => {
-        if (!userId) return
+    // ── Upload resume PDF to backend ────────────────────────────────────────
+    const uploadResume = async (): Promise<string | null> => {
+        if (!resumeFile) return null
 
-        // Validation
-        if (!bio.trim()) {
-            alert("Please enter a short bio.")
-            return
+        setUploadingResume(true)
+        setResumeError(null)
+
+        try {
+            const { data: sessionData } = await supabase.auth.getSession()
+            const token = sessionData.session?.access_token
+            if (!token) {
+                setResumeError("Not authenticated. Please log in again.")
+                return null
+            }
+
+            const form = new FormData()
+            form.append("file", resumeFile)
+
+            const res = await fetch("/api/upload/resume", {
+                method: "POST",
+                headers: { Authorization: `Bearer ${token}` },
+                body: form,
+            })
+
+            const json = await res.json()
+
+            if (!res.ok) {
+                setResumeError(json.error ?? "Resume upload failed.")
+                return null
+            }
+
+            setUploadedResumeUrl(json.resume_url)
+            return json.resume_url as string
+        } catch {
+            setResumeError("Network error during resume upload.")
+            return null
+        } finally {
+            setUploadingResume(false)
+        }
+    }
+
+    const handleResumeFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+        setResumeError(null)
+        setUploadedResumeUrl(null)
+        const file = e.target.files?.[0] ?? null
+
+        if (file) {
+            if (file.type !== "application/pdf") {
+                setResumeError("Only PDF files are allowed.")
+                e.target.value = ""
+                setResumeFile(null)
+                return
+            }
+            if (file.size > 5 * 1024 * 1024) {
+                setResumeError("File must be under 5 MB.")
+                e.target.value = ""
+                setResumeFile(null)
+                return
+            }
         }
 
+        setResumeFile(file)
+    }
+
+    const handleSubmit = async () => {
+        if (!userId || !role) return
+
         if (role === "student") {
-            if (!college.trim() || !degree.trim()) {
-                alert("Please fill in your college and degree.")
+            if (!fullName.trim() || !university.trim() || !degree.trim()) {
+                alert("Please fill in your name, university, and degree.")
                 return
             }
         }
 
         if (role === "recruiter") {
-            if (!companyName.trim() || !designation.trim()) {
-                alert("Please fill in your company name and designation.")
+            if (!recruiterName.trim() || !companyName.trim()) {
+                alert("Please fill in your name and company name.")
                 return
             }
         }
@@ -76,63 +147,57 @@ export default function CompleteProfile() {
 
         try {
             if (role === "student") {
-                // Step 1: Update bio in users table
-                const { error: userUpdateError } = await supabase
-                    .from("users")
-                    .update({ bio: bio.trim(), profile_completed: true })
-                    .eq("id", userId)
+                // ── Upload resume first (if a file was selected) ──────────────
+                let resumeUrl: string | null = null
+                if (resumeFile) {
+                    resumeUrl = await uploadResume()
+                    if (!resumeUrl) {
+                        // uploadResume already set the error
+                        setLoading(false)
+                        return
+                    }
+                }
 
-                if (userUpdateError) throw userUpdateError
+                const skillsArray = skills.trim()
+                    ? skills.split(",").map(s => s.trim()).filter(s => s.length > 0)
+                    : null
 
-                // Step 2: Insert into student_profiles table
                 const { error: profileError } = await supabase
                     .from("student_profiles")
-                    .insert([
-                        {
-                            user_id: userId,
-                            college: college.trim(),
-                            degree: degree.trim(),
-                            graduation_year: graduationYear.trim() || null,
-                            skills: skills.trim() || null,
-                            resume_url: resumeUrl.trim() || null,
-                        },
-                    ])
+                    .insert([{
+                        id: userId,
+                        full_name: fullName.trim(),
+                        university: university.trim(),
+                        degree: degree.trim(),
+                        branch: branch.trim() || null,
+                        graduation_year: graduationYear ? parseInt(graduationYear) : null,
+                        skills: skillsArray,
+                        bio: bio.trim() || null,
+                        linkedin_url: linkedinUrl.trim() || null,
+                        github_url: githubUrl.trim() || null,
+                        resume_url: resumeUrl,   // from PDF upload (or null)
+                        profile_completed: true,
+                    }])
 
                 if (profileError) throw profileError
+                router.push("/student/dashboard")
 
             } else if (role === "recruiter") {
-                // Step 1: Update profile_completed in users table
-                const { error: userUpdateError } = await supabase
-                    .from("users")
-                    .update({ profile_completed: true })
-                    .eq("id", userId)
-
-                if (userUpdateError) throw userUpdateError
-
-                // Step 2: Insert into recruiter_profiles table
                 const { error: profileError } = await supabase
                     .from("recruiter_profiles")
-                    .insert([
-                        {
-                            user_id: userId,
-                            bio: bio.trim(),
-                            company_name: companyName.trim(),
-                            company_website: companyWebsite.trim() || null,
-                            designation: designation.trim(),
-                            location: location.trim() || null,
-                            linkedin_url: linkedinUrl.trim() || null,
-                        },
-                    ])
+                    .insert([{
+                        id: userId,
+                        recruiter_name: recruiterName.trim(),
+                        company_name: companyName.trim(),
+                        company_website: companyWebsite.trim() || null,
+                        company_description: companyDescription.trim() || null,
+                        is_verified: false,
+                    }])
 
                 if (profileError) throw profileError
-            }
-
-            // Redirect based on role
-            if (role === "student") {
-                router.push("/student/dashboard")
-            } else if (role === "recruiter") {
                 router.push("/recruiter/dashboard")
             }
+
         } catch (err: unknown) {
             const message = err instanceof Error ? err.message : "An error occurred"
             alert(message)
@@ -149,76 +214,51 @@ export default function CompleteProfile() {
         <div className="flex min-h-screen flex-col items-center justify-center gap-4 py-10">
             <h1 className="text-2xl font-bold">Complete Your Profile</h1>
 
-            {/* Bio — stored in users.bio (students) or recruiter_profiles.bio (recruiters) */}
-            <textarea
-                placeholder="Short bio about yourself"
-                className="border p-2 w-72 h-24"
-                value={bio}
-                onChange={(e) => setBio(e.target.value)}
-            />
-
-            {/* Student fields → student_profiles table */}
+            {/* ── STUDENT FIELDS ── */}
             {role === "student" && (
                 <>
                     <input
-                        placeholder="College / University *"
+                        placeholder="Full Name *"
                         className="border p-2 w-72"
-                        value={college}
-                        onChange={(e) => setCollege(e.target.value)}
+                        value={fullName}
+                        onChange={(e) => setFullName(e.target.value)}
+                    />
+                    <textarea
+                        placeholder="Short bio (optional)"
+                        className="border p-2 w-72 h-20"
+                        value={bio}
+                        onChange={(e) => setBio(e.target.value)}
                     />
                     <input
-                        placeholder="Degree (e.g. B.Tech CS) *"
+                        placeholder="University *"
+                        className="border p-2 w-72"
+                        value={university}
+                        onChange={(e) => setUniversity(e.target.value)}
+                    />
+                    <input
+                        placeholder="Degree (e.g. B.Tech) *"
                         className="border p-2 w-72"
                         value={degree}
                         onChange={(e) => setDegree(e.target.value)}
                     />
                     <input
+                        placeholder="Branch (e.g. Computer Science)"
+                        className="border p-2 w-72"
+                        value={branch}
+                        onChange={(e) => setBranch(e.target.value)}
+                    />
+                    <input
                         placeholder="Graduation Year (e.g. 2026)"
                         className="border p-2 w-72"
+                        type="number"
                         value={graduationYear}
                         onChange={(e) => setGraduationYear(e.target.value)}
                     />
                     <input
-                        placeholder="Skills (e.g. React, Python)"
+                        placeholder="Skills (comma-separated, e.g. React, Python)"
                         className="border p-2 w-72"
                         value={skills}
                         onChange={(e) => setSkills(e.target.value)}
-                    />
-                    <input
-                        placeholder="Resume URL (optional)"
-                        className="border p-2 w-72"
-                        value={resumeUrl}
-                        onChange={(e) => setResumeUrl(e.target.value)}
-                    />
-                </>
-            )}
-
-            {/* Recruiter fields → recruiter_profiles table */}
-            {role === "recruiter" && (
-                <>
-                    <input
-                        placeholder="Company Name *"
-                        className="border p-2 w-72"
-                        value={companyName}
-                        onChange={(e) => setCompanyName(e.target.value)}
-                    />
-                    <input
-                        placeholder="Your Designation *"
-                        className="border p-2 w-72"
-                        value={designation}
-                        onChange={(e) => setDesignation(e.target.value)}
-                    />
-                    <input
-                        placeholder="Company Website (optional)"
-                        className="border p-2 w-72"
-                        value={companyWebsite}
-                        onChange={(e) => setCompanyWebsite(e.target.value)}
-                    />
-                    <input
-                        placeholder="Location (optional)"
-                        className="border p-2 w-72"
-                        value={location}
-                        onChange={(e) => setLocation(e.target.value)}
                     />
                     <input
                         placeholder="LinkedIn URL (optional)"
@@ -226,12 +266,81 @@ export default function CompleteProfile() {
                         value={linkedinUrl}
                         onChange={(e) => setLinkedinUrl(e.target.value)}
                     />
+                    <input
+                        placeholder="GitHub URL (optional)"
+                        className="border p-2 w-72"
+                        value={githubUrl}
+                        onChange={(e) => setGithubUrl(e.target.value)}
+                    />
+
+                    {/* ── Resume PDF Upload ── */}
+                    <div className="w-72">
+                        <label className="block text-sm font-medium mb-1">
+                            Resume (PDF, max 5 MB — optional)
+                        </label>
+                        <input
+                            type="file"
+                            accept="application/pdf"
+                            className="border p-2 w-full text-sm"
+                            onChange={handleResumeFileChange}
+                            disabled={uploadingResume}
+                        />
+                        {resumeError && (
+                            <p className="text-red-600 text-xs mt-1">{resumeError}</p>
+                        )}
+                        {uploadingResume && (
+                            <p className="text-blue-500 text-xs mt-1">Uploading resume...</p>
+                        )}
+                        {uploadedResumeUrl && (
+                            <p className="text-green-600 text-xs mt-1">
+                                ✅ Resume uploaded.{" "}
+                                <a href={uploadedResumeUrl} target="_blank" rel="noopener noreferrer" className="underline">
+                                    View
+                                </a>
+                            </p>
+                        )}
+                        {resumeFile && !uploadedResumeUrl && !resumeError && (
+                            <p className="text-gray-500 text-xs mt-1">
+                                {resumeFile.name} ({(resumeFile.size / 1024).toFixed(0)} KB) — will upload on save
+                            </p>
+                        )}
+                    </div>
+                </>
+            )}
+
+            {/* ── RECRUITER FIELDS ── */}
+            {role === "recruiter" && (
+                <>
+                    <input
+                        placeholder="Your Name *"
+                        className="border p-2 w-72"
+                        value={recruiterName}
+                        onChange={(e) => setRecruiterName(e.target.value)}
+                    />
+                    <input
+                        placeholder="Company Name *"
+                        className="border p-2 w-72"
+                        value={companyName}
+                        onChange={(e) => setCompanyName(e.target.value)}
+                    />
+                    <textarea
+                        placeholder="Company Description (optional)"
+                        className="border p-2 w-72 h-20"
+                        value={companyDescription}
+                        onChange={(e) => setCompanyDescription(e.target.value)}
+                    />
+                    <input
+                        placeholder="Company Website (optional)"
+                        className="border p-2 w-72"
+                        value={companyWebsite}
+                        onChange={(e) => setCompanyWebsite(e.target.value)}
+                    />
                 </>
             )}
 
             <button
                 onClick={handleSubmit}
-                disabled={loading}
+                disabled={loading || uploadingResume}
                 className="bg-blue-500 text-white px-4 py-2 disabled:opacity-50"
             >
                 {loading ? "Saving..." : "Save & Continue"}
